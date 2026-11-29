@@ -4,13 +4,18 @@ const { createRequire } = require('node:module');
 const { dirname, join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const executionStarted = require('./phase.cjs');
+const events = require('./events.cjs');
 
 const projectRequire = createRequire(join(process.cwd(), 'package.json'));
 const framework = process.argv[2];
 const args = process.argv.slice(3);
+events.start(framework, projectRequire(`${framework === 'playwright' ? '@playwright/test' : framework}/package.json`).version);
+const testsFinished = events.finishTests;
+const sessionFinished = events.finishSession;
 
 async function vitest() {
   const { parseCLI, startVitest } = await import(pathToFileURL(projectRequire.resolve('vitest/node')).href);
+  if (!parseCLI) throw new Error('This Vitest version does not expose parseCLI; phase timing requires Vitest 3.2+');
   const { filter, options } = parseCLI(['vitest', 'run', ...args]);
   // Apply the same CLI normalization as Vitest's native entry point.
   if (options.exclude) {
@@ -25,6 +30,16 @@ async function vitest() {
     onTestModuleCollected(module) {
       if ([...module.children.allTests()].length) executionStarted();
     },
+    onTestRunEnd(modules) {
+      const tests = modules.flatMap(module => [...module.children.allTests()]);
+      const states = tests.map(test => test.result().state);
+      testsFinished({ selected: tests.length,
+        completed: states.filter(state => state !== 'pending').length,
+        passed: states.filter(state => state === 'passed').length,
+        failed: states.filter(state => state === 'failed').length,
+        skipped: states.filter(state => state === 'skipped').length,
+      });
+    },
   };
   const plugin = {
     name: 'testgate-phase-timing',
@@ -37,6 +52,7 @@ async function vitest() {
   const context = await startVitest('test', filter, options, { plugins: [plugin] });
   if (context.shouldKeepServer()) throw new Error('Testgate phase timing requires a single test run');
   await context.exit();
+  sessionFinished();
 }
 
 async function jest() {
@@ -50,6 +66,10 @@ async function jest() {
     const resolved = await readConfigs(...parameters);
     return {
       ...resolved,
+      globalConfig: {
+        ...resolved.globalConfig,
+        reporters: [...(resolved.globalConfig.reporters || [['default', {}]]), [join(__dirname, 'jest-reporter.cjs'), {}]],
+      },
       configs: resolved.configs.map((project) => ({
         ...project,
         setupFilesAfterEnv: [join(__dirname, 'jest-setup.cjs'), ...project.setupFilesAfterEnv],
@@ -57,6 +77,8 @@ async function jest() {
     };
   };
   await jestRequire('jest-cli').run(args);
+  testsFinished();
+  sessionFinished();
 }
 
 function playwright() {
@@ -67,7 +89,7 @@ function playwright() {
   process.env.PW_TEST_REPORTER = join(__dirname, 'playwright-reporter.cjs');
   const cli = join(dirname(projectRequire.resolve('@playwright/test/package.json')), 'cli.js');
   process.argv = [process.execPath, cli, 'test', ...args];
-  require(cli);
+  projectRequire('playwright/lib/program').program.parse(process.argv);
 }
 
 Promise.resolve().then(() => ({ vitest, jest, playwright })[framework]()).catch((error) => {

@@ -95,6 +95,21 @@ class PolicyTests(unittest.TestCase):
                 self.assertIn(flag, created)
             self.assertEqual(created[created.index("--network") + 1], "none")
 
+    def test_docker_timing_environment_preserves_image_plugins_and_options(self):
+        backend = Backend({"backend": {"type": "docker", "image": "example:test"}}, ROOT)
+        def completed(body):
+            return subprocess.CompletedProcess([], 0, json.dumps(body), "")
+        with patch("testgate.backends.subprocess.run", side_effect=[
+            completed({}), completed(["PYTHONPATH=/image", "PYTEST_PLUGINS=existing", "NODE_OPTIONS=--no-warnings"]),
+            completed("container"),
+        ]) as execute:
+            backend.prepare(["make", "test"], environment={
+                "PYTHONPATH": "/external", "PYTEST_PLUGINS": "probe", "NODE_OPTIONS": "--require /probe.cjs",
+            })
+        created = execute.call_args_list[-1].args[0]
+        for value in ("PYTHONPATH=/external:/image", "PYTEST_PLUGINS=existing,probe", "NODE_OPTIONS=--no-warnings --require /probe.cjs"):
+            self.assertIn(value, created)
+
     @unittest.skipUnless(os.name == "posix", "POSIX process-group behavior")
     def test_darwin_permission_error_only_ignored_for_exited_groups(self):
         backend = Backend({"backend": {"type": "native"}}, ROOT)

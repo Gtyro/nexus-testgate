@@ -135,7 +135,7 @@ JUnit 按实际 `testcase` 元素计数，而非相信汇总数量。当前不�
 
 以上是策略片段，完整配置见 [pytest 分阶段策略](examples/pytest-policy.json)。`startup_seconds` 和 `execution_seconds` 均可省略，省略时各使用 5 秒；也可单独覆盖其中一项，显式值必须为大于零的有限数值。这三个时间预算同时生效；只增加 `timing` 不会放宽已有的总上限。未启用 `timing` 时仍只限制整次命令。
 
-`timing.adapter` 支持 `pytest`、`vitest`、`jest` 和 `playwright`。pytest 要求直接使用目标环境的 Python，例如 `python -m pytest -q` 或 `/path/to/venv/bin/python -m pytest -q`。前端框架使用已安装的项目依赖，不通过 npm/npx 自动下载工具。
+`timing.adapter` 支持 `pytest`、`vitest`、`jest` 和 `playwright`。命令可以是直接框架入口，也可以是 `make test`、`npm test` 或脚本；工具不解析 Makefile，也不要求项目按后端、前端等类别拆分测试。pytest 通过本次调用的 `PYTEST_PLUGINS` 和 `PYTHONPATH` 加载外部插件，保留原解释器、参数和已有插件。Node 框架通过 `NODE_OPTIONS` 预加载适配器，接入其现有命令行入口；已有 Node 选项保留。框架和依赖必须已安装，不通过 npm/npx 自动下载工具。
 
 | 适配器 | 支持的直接命令 | 启动阶段结束的位置 |
 | --- | --- | --- |
@@ -144,19 +144,47 @@ JUnit 按实际 `testcase` 元素计数，而非相信汇总数量。当前不�
 | Jest | `jest ...` | 首个测试文件加载完成，执行注入的第一个 `beforeAll` |
 | Playwright Test | `playwright test ...` | 首个 worker 完成加载，发出 `onTestBegin`，开始 fixture 和 hooks |
 
-前端也支持 `node node_modules/vitest/vitest.mjs run ...`、`node node_modules/jest/bin/jest.js ...` 和 `node node_modules/@playwright/test/cli.js test ...`，可将 `node` 换成指定版本的绝对路径。直接框架命令由 PATH 中的 Node 运行；依赖始终从目标工作目录解析，框架本身无须加入 PATH。`make test`、`npm test`、`npx` 等间接入口、pytest 启动脚本及带额外解释器选项的命令不支持阶段适配，启用后会在运行前报错。未启用 `timing` 的命令不受此限制。
+前端也支持 `node node_modules/vitest/vitest.mjs run ...`、`node node_modules/jest/bin/jest.js ...` 和 `node node_modules/@playwright/test/cli.js test ...`，可将 `node` 换成指定版本的绝对路径。显式使用 `vitest`、`jest` 或 `playwright` 时，工具仍可用 PATH 中的 Node 解析项目现有依赖，框架本身无须加入 PATH。间接入口须向子进程传递适配环境；若脚本清空环境、解释器隔离模式禁止插件导入，或框架版本不支持接入，要求阶段检查的命令不会静默通过。
 
 ```bash
 testgate --policy /outside-project/pytest-policy.json
 ```
 
-计时从测试命令启动前开始，到上述边界前的时间全部计入 `startup_seconds`，包括解释器启动、依赖和插件加载、初始用例收集及模块顶层初始化。之后到命令退出的时间计入 `execution_seconds`，包括 fixture 的 setup/teardown、测试内动态 import、外部请求等待和命令自身清理。前端框架可能交错加载和执行多个文件；首次进入执行阶段后，后续文件和其他 worker 的加载也计入执行时间，不会暂停执行预算或按请求类型扣除时间。总上限及任一阶段超时均返回 124，失败原因区分总耗时、启动耗时和执行耗时。
+默认 `command` 范围从测试命令启动前开始计时，到上述边界前的时间全部计入 `startup_seconds`，包括解释器启动、依赖和插件加载、初始用例收集及模块顶层初始化。之后到命令退出的时间计入 `execution_seconds`，包括 fixture 的 setup/teardown、测试内动态 import、外部请求等待和命令自身清理。前端框架可能交错加载和执行多个文件；首次进入执行阶段后，后续文件和其他 worker 的加载也计入执行时间，不会暂停执行预算或按请求类型扣除时间。总上限及任一阶段超时均返回 124，失败原因区分总耗时、启动耗时和执行耗时。
 
-完整前端策略见 [Vitest](examples/vitest-policy.json)、[Jest](examples/jest-policy.json) 和 [Playwright](examples/playwright-policy.json)，示例均使用加载 5 秒、执行 5 秒、总计 10 秒。示例为便于比较采用单 worker，但适配器不强制改变项目的并发设置。已验证 Vitest 3.2、Jest 30 和 Playwright Test 1.56；前端的 watch/UI/debug 和只列出用例等模式会被拒绝。Playwright 需要的浏览器应预先准备，适配器不安装浏览器。已有的 `PW_TEST_REPORTER` 会与附加计时报告器冲突，启用时会明确报错。
+完整前端策略见 [Vitest](examples/vitest-policy.json)、[Jest](examples/jest-policy.json) 和 [Playwright](examples/playwright-policy.json)，示例均使用加载 5 秒、执行 5 秒、总计 10 秒。示例为便于比较采用单 worker，但适配器不强制改变项目的并发设置。Node 预加载要求 Node 18.19+ 或 20.6+；已验证 Vitest 3.2、Jest 30 和 Playwright Test 1.56。Vitest 旧版缺少所需 API 时会明确失败；前端的 watch/UI/debug 和只列出用例等模式也会被拒绝。Playwright 需要的浏览器应预先准备，适配器不安装浏览器。已有的 `PW_TEST_REPORTER` 会与附加计时报告器冲突，启用时会明确报错。
 
-CLI 摘要和 JSON 的 `timing` 字段分别给出两个阶段的实际耗时；尚未开始执行时 `execution_seconds` 为 `null`。适配器只使用仓库外的临时文件，不要求目标项目安装 Testgate 或修改配置，并保留项目原有配置和报告器。框架必须已存在于目标环境中。源码、单文件和 Docker 后端共用同一适配器。pytest 当前支持单进程会话，显式拒绝 pytest-xdist worker；未收到执行阶段信号的成功命令也不会通过阶段检查。
+CLI 摘要和 JSON 的 `timing` 字段给出阶段耗时、范围、模式与会话数。适配器只使用仓库外的临时文件，不要求目标项目安装 Testgate 或修改配置，并保留项目原有配置和报告器。源码、单文件和 Docker 后端共用同一事件协议。pytest 当前不支持 pytest-xdist；多个独立 pytest 进程以及同一进程多次调用 pytest 均按不同会话记录。
 
-阶段转换由监督进程轮询确认，正常轮询间隔最多 50 毫秒，边界附近存在调度和文件读取误差，不适合毫秒级基准测试。容器启动属于启动阶段；Testgate 自身的终止、容器清理和报告分析不占用阶段预算，仍会增加实际等待时间。
+### 命令预算与会话预算
+
+未指定 `timing.scope` 时使用 `command`，兼容既有策略：从原命令启动到首次执行信号计启动阶段，之后直到整个命令退出计执行阶段，包括命令自身清理。这个范围要求恰好一个框架会话；发现多个会话会明确失败，不能把第一个会话的信号当作整条命令的统一边界。
+
+命令会串行或并发运行多个会话时，显式选择 `session`，完整配置见 [多框架会话策略](examples/session-policy.json)：
+
+```json
+{
+  "timing": {
+    "adapters": ["pytest", "vitest"],
+    "scope": "session",
+    "mode": "enforce",
+    "startup_seconds": 5,
+    "execution_seconds": 5
+  }
+}
+```
+
+`adapter` 与 `adapters` 二选一；后者是无重复的框架名称列表，多框架要求 `scope: session`。每个观察到的会话独立受这两个预算约束，所有列出的适配器都必须观察到完整的测试会话。多会话不会共享执行起点，也不把各会话的时间相加当成整条命令的墙钟时间。`limits.seconds` 始终独立监管整个原命令，包括没有适配器的步骤、会话之间的空档以及进程退出。
+
+会话的启动时钟从适配器进入框架开始，到首次执行信号；这不包含适配器接入前的解释器及插件启动成本。会话执行时钟到框架会话结束事件为止，包含用例、fixture teardown 与框架报告/退出 hooks；事件之后的框架内部清理、Python atexit 和解释器退出仍受命令总预算约束。`command` 范围的执行预算则持续到整个命令退出。选择范围会改变预算对象，不能将二者的数字直接当成相同口径比较。
+
+默认 `mode: enforce`。显式 `mode: observe` 只记录阶段，不实施阶段时间阈值，仍执行总时限、输出、命令退出码及报告检查。未发现会话时观察结果为空；无效事件仍失败。观察模式不能替代已要求执行阶段预算的门禁，也不会在超限后自动启用。
+
+用例计数按框架提供的信息记录：`completed` 表示已收到终态的用例，包含已报告的跳过项；`skipped` 单独列出，不能把 completed 当成测试体调用次数。Playwright 的 `attempts` 另记包含重试在内的尝试次数。`observation` 的 none/partial/complete 仅描述所选适配器的会话观测状态，不表示整条命令的所有步骤都已适配。
+
+JSON 的 `timing.sessions` 按会话列出框架版本、解释器、实际参数、工作目录、PID、选中/完成用例数（适配器能取得时）、完整状态和生命周期事件。用例完成、框架会话结束、进程退出回调分别记录；`process_exiting` 是退出回调，不代表操作系统已回收进程。多会话的顶层 `startup_seconds`、`execution_seconds` 为 `null`，避免产生虚假的汇总阶段。框架事件使用单调时钟，读到较晚的结束事件也不能掩盖已经发生的会话超限。单次运行最多记录 128 个会话，每会话最多 64 KiB、32 条事件；超出时明确失败。
+
+阶段转换由监督进程轮询确认，正常轮询间隔最多 50 毫秒，边界附近存在调度和文件读取误差，不适合毫秒级基准测试。命令范围包含容器启动时间；Testgate 自身的终止和容器清理不占用阶段预算，仍会增加实际等待时间。结果中的 `command`、`effective_command`、`invocation`、`cwd`、`started_at` 记录实际检查来源；`command_seconds` 是命令监管时间，`cleanup_seconds` 是工具终止与清理时间，既有 `seconds` 是二者之和，报告分析不在其中。策略摘要本身不能证明两次使用了相同的命令和框架参数。
 
 ## Docker 执行
 
@@ -191,7 +219,7 @@ python /path/to/testgate.pyz --show-policy
 
 测试命令也可能使用上述退出码，机器判断原因请读取 JSON 的 `violations` 和 `command_exit_code`。
 
-耗时预算包含命令启动、测试收集、准备、执行和命令自身清理；Docker 守护进程探测及容器创建在计时前完成，各设 10 秒和 30 秒上限。终止、容器清理和报告分析仍有额外开销，不提供实时系统保证。原生后端终止整个进程组，无法管理主动脱离该组的进程；需要完整资源边界时采用 Docker 后端。镜像必须预先准备，门禁不会隐式下载镜像。
+耗时预算包含命令启动、测试收集、准备、执行和命令自身清理；Docker 守护进程探测、启用计时时的镜像环境读取、容器创建在计时前完成，上限分别为 10 秒、10 秒、30 秒。容器注入配置与镜像已有的 Python 插件、路径和 Node 选项合并。终止、容器清理和报告分析仍有额外开销，不提供实时系统保证。原生后端终止整个进程组，无法管理主动脱离该组的进程；需要完整资源边界时采用 Docker 后端。镜像必须预先准备，门禁不会隐式下载镜像。
 
 ## 开发与公开发布
 

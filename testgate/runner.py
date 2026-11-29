@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .backends import Backend
@@ -45,28 +46,33 @@ def run(policy, digest, root, command, report_dir=None):
 
 
 def _run(policy, digest, root, command, report_dir):
+    requested_command = list(command)
     timing = PhaseTiming(policy["timing"]) if "timing" in policy else None
     try:
         if timing is not None:
             command = timing.prepare(
                 command, report_dir, docker=policy.get("backend", {}).get("type") == "docker",
             )
-        return _supervise(policy, digest, root, command, report_dir, timing)
+        return _supervise(policy, digest, root, command, report_dir, timing, requested_command)
     finally:
         if timing is not None:
             timing.close()
 
 
-def _supervise(policy, digest, root, command, report_dir, timing):
+def _supervise(policy, digest, root, command, report_dir, timing, requested_command):
     checks = policy.get("checks", {})
     before = snapshot(report_dir, checks)
     backend = Backend(policy, root)
-    invocation = backend.prepare(command, report_dir=report_dir)
+    environment = timing.environment if timing is not None else {}
+    invocation = backend.prepare(command, report_dir=report_dir, environment=environment)
     result = {
         "tool_version": __version__, "policy": policy["name"], "policy_sha256": digest,
         "backend": backend.settings["type"], "passed": False, "exit_code": 0,
         "command_exit_code": None, "violations": [],
         "seconds": 0.0, "output_bytes": 0, "output_lines": 0, "max_line_bytes": 0,
+        "command": requested_command, "effective_command": backend.command,
+        "invocation": invocation, "cwd": str(root),
+        "started_at": datetime.now(timezone.utc).isoformat(),
     }
     limits = policy["limits"]
     messages = queue.Queue(maxsize=4)
@@ -78,11 +84,13 @@ def _supervise(policy, digest, root, command, report_dir, timing):
     completed_lines = 0
     eof = False
     started = time.monotonic()
+    if timing is not None:
+        timing.command_started = started
     try:
         process = subprocess.Popen(
             invocation, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, bufsize=0, start_new_session=os.name == "posix",
-            env={**os.environ, "TESTGATE_REPORT_DIR": str(report_dir)},
+            env={**os.environ, "TESTGATE_REPORT_DIR": str(report_dir), **environment},
         )
         reader = threading.Thread(
             target=_read_output,
@@ -98,7 +106,17 @@ def _supervise(policy, digest, root, command, report_dir, timing):
                 result["exit_code"] = 124
                 break
             if timing is not None:
-                timing.observe(now)
+                try:
+                    timing.observe(now)
+                except ValueError as exc:
+                    result["violations"].append(str(exc))
+                    result["exit_code"] = 126
+                    break
+                problems = timing.problems()
+                if problems:
+                    result["violations"].extend(problems)
+                    result["exit_code"] = 126
+                    break
                 phase_remaining, phase = timing.remaining(now, started)
                 if phase_remaining <= 0:
                     result["violations"].append(f"{phase} time budget exceeded")
@@ -110,9 +128,11 @@ def _supervise(policy, digest, root, command, report_dir, timing):
                 if process.returncode:
                     result["violations"].append(f"test command exited with {process.returncode}")
                     result["exit_code"] = process.returncode if process.returncode > 0 else 128 - process.returncode
-                elif timing is not None and timing.execution_started is None:
-                    result["violations"].append(f"{timing.settings['adapter']} timing did not reach test execution")
-                    result["exit_code"] = 126
+                elif timing is not None:
+                    problems = timing.problems(final=True)
+                    if problems:
+                        result["violations"].extend(problems)
+                        result["exit_code"] = 126
                 break
             try:
                 chunk = messages.get(timeout=min(remaining, 0.05))
@@ -157,8 +177,10 @@ def _supervise(policy, digest, root, command, report_dir, timing):
             if reader is not None:
                 reader.join(timeout=0.2)
     result["seconds"] = round(time.monotonic() - started, 6)
+    result["command_seconds"] = round(finished - started, 6)
+    result["cleanup_seconds"] = round(result["seconds"] - result["command_seconds"], 6)
     if timing is not None:
-        result["timing"] = timing.metrics(started, finished)
+        result["timing"] = timing.metrics(started, finished, command_complete=result["command_exit_code"] is not None)
     if not result["violations"]:
         failures, metrics = check_reports(root, checks, before, report_root=report_dir)
         result["checks"] = metrics

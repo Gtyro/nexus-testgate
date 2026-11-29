@@ -47,12 +47,9 @@ class TimingPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             try:
                 command = timing.prepare(["python", "-m", "pytest", "-q"], Path(temporary), docker=True)
-                self.assertEqual(command[0], "python")
-                self.assertEqual(command[3:], ["-q"])
-                self.assertTrue(Path(command[1]).is_relative_to("/testgate-reports"))
-                self.assertTrue(command[1].startswith("/testgate-reports/"))
-                self.assertEqual(Path(command[2]).parent, Path(command[1]).parent)
-                self.assertTrue((timing.signal.parent / "pytest_adapter.py").is_file())
+                self.assertEqual(command, ["python", "-m", "pytest", "-q"])
+                self.assertTrue(timing.environment["PYTHONPATH"].startswith("/testgate-reports/"))
+                self.assertTrue(list(timing.directory.glob("_nexus_testgate_pytest_*.py")))
             finally:
                 timing.close()
             self.assertEqual(list(Path(temporary).iterdir()), [])
@@ -147,7 +144,7 @@ class PytestTimingTests(unittest.TestCase):
     def test_collection_errors_and_test_failures_keep_pytest_exit_codes(self):
         for source, expected in (("raise RuntimeError('collection failed')\n", 2), ("def test_bad(): assert False\n", 1)):
             with self.subTest(expected=expected):
-                completed, result = self.invoke(source)
+                completed, result = self.invoke(source, arguments=("--tb=no",))
                 self.assertEqual(completed.returncode, expected, completed.stdout + completed.stderr)
                 self.assertEqual(result["command_exit_code"], expected)
 
@@ -160,12 +157,11 @@ class PytestTimingTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 124, completed.stdout + completed.stderr)
         self.assertEqual(result["violations"], ["execution time budget exceeded"])
 
-    def test_unsupported_command_fails_before_running(self):
+    def test_command_without_framework_signal_cannot_pass_enforcement(self):
         completed, result = self.invoke("def test_ok(): pass\n", command=[sys.executable, "-c", "print('unexpected')"])
-        self.assertEqual(completed.returncode, 2)
-        self.assertIn("requires a direct Python command", completed.stderr)
-        self.assertIsNone(result)
-        self.assertNotIn("unexpected", completed.stdout)
+        self.assertEqual(completed.returncode, 126)
+        self.assertIn("pytest timing did not reach test execution", result["violations"][0])
+        self.assertEqual(result["command"], [sys.executable, "-c", "print('unexpected')"])
 
 
 @unittest.skipUnless(os.environ.get("TESTGATE_DOCKER_TEST_IMAGE") and importlib.util.find_spec("pytest"), "requires a Docker test image and host pytest")

@@ -14,10 +14,11 @@ class Backend:
         self.root = root
         self.name = None
 
-    def prepare(self, command, report_dir=None):
+    def prepare(self, command, report_dir=None, environment=None):
         if report_dir is not None:
             report_target = "/testgate-reports" if self.settings["type"] == "docker" else str(report_dir)
             command = [argument.replace("{testgate_reports}", report_target) for argument in command]
+        self.command = list(command)
         if self.settings["type"] == "native":
             if os.name != "posix":
                 raise ValueError("native backend requires Linux/macOS; use the Docker backend on Windows")
@@ -51,6 +52,22 @@ class Backend:
                 "--mount", f"type=bind,source={report_dir},target=/testgate-reports",
                 "--env", "TESTGATE_REPORT_DIR=/testgate-reports",
             ])
+        environment = dict(environment or {})
+        if environment:
+            inspected = subprocess.run(
+                ["docker", "image", "inspect", "--format", "{{json .Config.Env}}", settings["image"]],
+                capture_output=True, text=True, timeout=10,
+            )
+            if inspected.returncode:
+                raise ValueError("cannot inspect test image environment")
+            entries = json.loads(inspected.stdout) or []
+            inherited = dict(entry.split("=", 1) for entry in entries if "=" in entry)
+            for name, separator, prepend in (("PYTHONPATH", ":", True), ("PYTEST_PLUGINS", ",", False), ("NODE_OPTIONS", " ", False)):
+                if name in environment and inherited.get(name):
+                    parts = [environment[name], inherited[name]] if prepend else [inherited[name], environment[name]]
+                    environment[name] = separator.join(parts)
+        for name, value in environment.items():
+            args.extend(["--env", f"{name}={value}"])
         for key, flag in (("cpus", "--cpus"), ("pids", "--pids-limit"), ("memory_bytes", "--memory")):
             if key in settings:
                 args.extend([flag, str(settings[key])])

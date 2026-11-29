@@ -73,9 +73,20 @@ def validate(policy):
         raise PolicyError("limits.seconds must be greater than zero")
     if "timing" in policy:
         timing = policy["timing"]
-        _keys(timing, ("adapter", "startup_seconds", "execution_seconds"), "timing")
-        if timing.get("adapter") not in ("pytest", "vitest", "jest", "playwright"):
-            raise PolicyError("timing.adapter must be pytest, vitest, jest or playwright")
+        _keys(timing, ("adapter", "adapters", "scope", "mode", "startup_seconds", "execution_seconds"), "timing")
+        if ("adapter" in timing) == ("adapters" in timing):
+            raise PolicyError("timing requires exactly one of adapter or adapters")
+        adapters = timing.get("adapters", [timing.get("adapter")])
+        if not isinstance(adapters, list) or not adapters or any(
+            not isinstance(adapter, str) or adapter not in ("pytest", "vitest", "jest", "playwright") for adapter in adapters
+        ) or len(set(adapters)) != len(adapters):
+            raise PolicyError("timing adapters must be unique pytest, vitest, jest or playwright names")
+        if timing.get("scope", "command") not in ("command", "session"):
+            raise PolicyError("timing.scope must be command or session")
+        if len(adapters) > 1 and timing.get("scope", "command") != "session":
+            raise PolicyError("multiple timing adapters require timing.scope=session")
+        if timing.get("mode", "enforce") not in ("observe", "enforce"):
+            raise PolicyError("timing.mode must be observe or enforce")
         for key in ("startup_seconds", "execution_seconds"):
             value = timing.get(key, DEFAULT_PHASE_SECONDS)
             _number(value, f"timing.{key}")

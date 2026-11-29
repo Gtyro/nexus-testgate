@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "framework-sessions-v1",
+  "command": ["make", "test"],
+  "allow_command_override": true,
+  "limits": {
+    "seconds": 10,
+    "output_bytes": 65536,
+    "output_lines": 2000,
+    "line_bytes": 4096
+  },
+  "timing": {
+    "adapters": ["pytest", "vitest"],
+    "scope": "session",
+    "mode": "enforce",
+    "startup_seconds": 5,
+    "execution_seconds": 5
+  },
+  "backend": {"type": "native"},
+  "checks": {}
+}

@@ -48,9 +48,11 @@ def main(argv=None):
         timing = result.get("timing")
         phase_summary = ""
         if timing is not None:
-            execution = timing["execution_seconds"]
-            execution_summary = f"{execution:.3f}s" if execution is not None else "not started"
-            phase_summary = f"startup={timing['startup_seconds']:.3f}s; execution={execution_summary}; "
+            if timing["startup_seconds"] is not None:
+                execution = timing["execution_seconds"]
+                execution_summary = f"{execution:.3f}s" if execution is not None else "not started"
+                phase_summary = f"startup={timing['startup_seconds']:.3f}s; execution={execution_summary}; "
+            phase_summary += f"{len(timing['sessions'])} sessions; {timing['scope']}/{timing['mode']}; "
         print(
             f"{'PASS' if result['passed'] else 'FAIL'}: {result['seconds']:.3f}s; "
             f"{phase_summary}"
@@ -59,6 +61,10 @@ def main(argv=None):
         )
         for violation in result["violations"]:
             print(violation)
+        if not result["passed"] and timing and timing["sessions"]:
+            session = next((item for item in timing["sessions"] if item["id"] == timing["violation_session"]), timing["sessions"][-1])
+            print(f"session={session['id'][:8]} framework={session['framework']} "
+                  f"last_event={session['last_event']} counts={session['counts']}")
         if not result["passed"] and tail:
             print("--- output tail (at most 4096 bytes; full log is not retained) ---")
             print(tail.decode("utf-8", errors="replace"), end="")
